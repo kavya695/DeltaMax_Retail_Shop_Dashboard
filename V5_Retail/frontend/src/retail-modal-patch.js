@@ -745,14 +745,12 @@ function openPredictiveAlert(row, table) {
     backdrop.setAttribute("aria-hidden", "true");
     document.removeEventListener("keydown", onKeyDown);
   };
-  close.addEventListener("click", () => {
+  close.addEventListener("click", event => {
+    // This is an in-page modal. Closing it must not reload the SPA, because a
+    // reload resets the hash route back to the initial dashboard page.
+    event.preventDefault();
+    event.stopPropagation();
     dismiss();
-    try {
-      sessionStorage.setItem(alertReturnKey, JSON.stringify({
-        href: window.location.href, alertRow: row.textContent.trim(),
-      }));
-    } catch { /* session storage may be unavailable in a restricted browser */ }
-    window.location.reload();
   });
   backdrop.addEventListener("click", event => { if (event.target === backdrop) dismiss(); });
   body.append(badges, metrics, why, meaning, actions);
