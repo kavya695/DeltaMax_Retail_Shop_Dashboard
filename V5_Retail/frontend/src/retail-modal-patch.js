@@ -242,6 +242,18 @@ function applyMetric(card, metric) {
 }
 
 let retailArimaForecastPromise;
+let retailArimaRetryTimer = null;
+let retailArimaRetryCount = 0;
+
+function retryRetailArimaChart() {
+  if (retailArimaRetryTimer || retailArimaRetryCount >= 40) return;
+  retailArimaRetryCount += 1;
+  retailArimaRetryTimer = window.setTimeout(() => {
+    retailArimaRetryTimer = null;
+    patchRetailArimaChart();
+  }, 250);
+}
+
 function patchRetailArimaChart() {
   const isExecutiveTrustView = /\/exec\/(?:overview|forecast)/.test(window.location.hash);
   if (!isExecutiveTrustView) return;
@@ -249,7 +261,11 @@ function patchRetailArimaChart() {
     /overall trust.*(?:monthly actual|forecast)/i.test(node.textContent)
   );
   const canvas = heading?.closest(".card")?.querySelector("canvas");
-  if (!canvas) return;
+  if (!canvas) {
+    retryRetailArimaChart();
+    return;
+  }
+  retailArimaRetryCount = 0;
 
   if (!retailArimaForecastPromise) {
     retailArimaForecastPromise = fetch("/api/forecast")
@@ -258,12 +274,22 @@ function patchRetailArimaChart() {
       .catch(() => null);
   }
   retailArimaForecastPromise.then(series => {
-    if (!series || !canvas.isConnected || !/\/exec\/(?:overview|forecast)/.test(window.location.hash)) return;
+    if (!series || !canvas.isConnected || !/\/exec\/(?:overview|forecast)/.test(window.location.hash)) {
+      if (!series) {
+        retailArimaForecastPromise = null;
+        retryRetailArimaChart();
+      }
+      return;
+    }
     const actual = (series.hist_values || []).map(Number);
     const forecast = (series.forecast_values || []).map(Number);
     const actualLabels = series.hist_labels || [];
     const forecastLabels = series.forecast_labels || [];
-    if (!actual.length || !forecast.length) return;
+    if (!actual.length || !forecast.length) {
+      retailArimaForecastPromise = null;
+      retryRetailArimaChart();
+      return;
+    }
     const labels = [...actualLabels, ...forecastLabels];
     const lastActualIndex = actual.length - 1;
     const actualData = [...actual, ...forecast.map(() => null)];
