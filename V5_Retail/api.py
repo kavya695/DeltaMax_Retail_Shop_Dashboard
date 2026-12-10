@@ -2229,9 +2229,10 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    port = int(os.getenv("DELTAMAX_API_PORT", "8000"))
-    print(f"DeltaMax retail API listening on http://localhost:{port}")
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    port = int(os.getenv("PORT", os.getenv("DELTAMAX_API_PORT", "8000")))
+    host = os.getenv("DELTAMAX_API_HOST", "0.0.0.0")
+    print(f"DeltaMax retail API listening on http://{host}:{port}")
+    server = ThreadingHTTPServer((host, port), Handler)
     def warm_churn_dashboard() -> None:
         try:
             load_cached_churn_report(limit=10000, dashboard=True)
