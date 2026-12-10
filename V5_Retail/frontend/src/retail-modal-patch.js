@@ -442,6 +442,135 @@ function patchRetailForecastCharts() {
   });
 }
 
+let retailMomChartRetryTimer = null;
+let retailMomChartRetryCount = 0;
+
+function patchRetailMomChart() {
+  if (!/\/exec\/forecast/.test(window.location.hash)) return;
+  const explainer = document.querySelector(".fc-explainer");
+  const host = explainer?.parentElement;
+  if (!host || typeof Chart !== "function") {
+    if (++retailMomChartRetryCount < 40 && !retailMomChartRetryTimer) {
+      retailMomChartRetryTimer = window.setTimeout(() => {
+        retailMomChartRetryTimer = null;
+        patchRetailMomChart();
+      }, 250);
+    }
+    return;
+  }
+
+  const existing = [...host.querySelectorAll(".section-title")]
+    .find(node => node.textContent.trim().startsWith("Month-over-month pillar change (%)"));
+  const existingCard = existing?.closest(".card");
+  if (existingCard?.dataset.retailMomChartReady === "true") return;
+  if (host.dataset.retailMomChartPending === "true") return;
+  host.dataset.retailMomChartPending = "true";
+  if (!retailForecastSeriesPromise) {
+    retailForecastSeriesPromise = fetch("/api/forecast")
+      .then(response => { if (!response.ok) throw new Error("Could not load retail ARIMA data"); return response.json(); })
+      .then(report => report.series || [])
+      .catch(() => null);
+  }
+  retailForecastSeriesPromise.then(seriesList => {
+    if (!seriesList || !host.isConnected || !/\/exec\/forecast/.test(window.location.hash)) {
+      delete host.dataset.retailMomChartPending;
+      return;
+    }
+    const currentCard = [...host.querySelectorAll(".section-title")]
+      .find(node => node.textContent.trim().startsWith("Month-over-month pillar change (%)"))?.closest(".card");
+    const byLabel = new Map(seriesList.map(series => [normaliseForecastLabel(series.label), series]));
+    const pillarDefinitions = [
+      ["anomaly health", "Anomaly health", "#179765"],
+      ["drift health", "Drift health", "#0d9488"],
+      ["business health", "Business health", "#f97316"],
+      ["freshness health", "Freshness health", "#dc2626"],
+    ];
+    const pillars = pillarDefinitions.map(([key, label, color]) => ({
+      label,
+      color,
+      series: byLabel.get(key),
+    }));
+    const source = pillars.find(pillar => pillar.series?.hist_labels?.length && pillar.series.hist_values?.length)?.series;
+    if (!source) {
+      delete host.dataset.retailMomChartPending;
+      return;
+    }
+
+    const labels = (source.hist_labels || []).slice(1);
+    const changes = pillars.map(({label, color, series}) => ({
+      label,
+      color,
+      data: labels.map((_, index) => {
+        const values = series?.hist_values || [];
+        const previous = Number(values[index]);
+        const current = Number(values[index + 1]);
+        if (!Number.isFinite(previous) || !Number.isFinite(current) || previous === 0) return null;
+        return ((current - previous) / Math.abs(previous)) * 100;
+      }),
+    }));
+
+    const card = currentCard || document.createElement("div");
+    if (!currentCard) {
+      card.className = "card retail-mom-change-card";
+      const heading = document.createElement("div");
+      heading.className = "section-title";
+      heading.style.margin = "0";
+      const icon = document.createElement("i");
+      icon.className = "ti ti-arrows-diff";
+      icon.style.color = "#2563eb";
+      heading.append(icon, document.createTextNode("Month-over-month pillar change (%)"));
+      const description = document.createElement("p");
+      description.className = "fc-desc";
+      description.textContent = "How much each pillar rose (positive bars) or fell (negative bars) versus the previous month. This shows momentum: a pillar sliding several months in a row is a trend a single snapshot would miss.";
+      card.append(heading, description);
+      host.appendChild(card);
+    }
+    card.dataset.retailMomChartReady = "true";
+    const chartWrap = card.querySelector(".chart-wrap") || document.createElement("div");
+    chartWrap.className = "chart-wrap";
+    chartWrap.style.cssText = "position:relative;height:290px";
+    chartWrap.replaceChildren();
+    const canvas = document.createElement("canvas");
+    canvas.setAttribute("aria-label", "Monthly percentage change for each trust pillar");
+    chartWrap.appendChild(canvas);
+    if (!chartWrap.parentElement) card.appendChild(chartWrap);
+
+    new Chart(canvas, {
+      type: "bar",
+      data: {
+        labels: labels.map(label => {
+          const [, month] = String(label).split("-");
+          return ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][Number(month) - 1] || label;
+        }),
+        datasets: changes.map(change => ({
+          label: change.label,
+          data: change.data,
+          backgroundColor: change.color,
+          borderColor: change.color,
+          borderWidth: 0,
+          borderRadius: 2,
+          maxBarThickness: 18,
+        })),
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: { mode: "index", intersect: false },
+        plugins: {
+          legend: { display: true, position: "bottom", labels: { font: { size: 11 }, boxWidth: 12 } },
+          tooltip: { callbacks: { label: context => `${context.dataset.label}: ${context.parsed.y == null ? "—" : `${context.parsed.y.toFixed(2)}%`}` } },
+        },
+        scales: {
+          x: { stacked: false, grid: { display: false }, ticks: { font: { size: 11 } } },
+          y: { beginAtZero: true, ticks: { font: { size: 11 }, callback: value => `${value}%` }, grid: { color: "rgba(128,128,128,0.12)" } },
+        },
+      },
+    });
+    delete host.dataset.retailMomChartPending;
+    retailMomChartRetryCount = 0;
+  }).catch(() => { delete host.dataset.retailMomChartPending; });
+}
+
 function positionChartOverlays() {
   for (const [card, overlay] of chartOverlays) {
     const container = card.querySelector(".fc-chart");
@@ -2623,6 +2752,7 @@ function patchRetailModal() {
   }
   patchRetailArimaChart();
   patchRetailForecastCharts();
+  patchRetailMomChart();
   patchRetailAlertsPage();
   patchRetailChurnPage();
   patchMetricDropdowns();
