@@ -490,6 +490,18 @@ def load_home_report() -> dict:
                 "trigger": str(row.get("alert_type", "Pipeline alert")),
             })
 
+    # Keep the overview's use-case card backed by the same live outputs as
+    # the individual MDM and migration pages. Fall back to the retail trust
+    # score when an optional pipeline output is not available yet.
+    executive_score = round(float(current["overall_trust_score"]) * 100, 1)
+    mdm_report = load_mdm_report()
+    migration_report = load_migration_report()
+    use_cases = [
+        {"name": "Executive AI", "score": executive_score},
+        {"name": "MDM / Golden Record", "score": round(float(mdm_report.get("overall_trust", executive_score)), 1) if mdm_report.get("ready") else executive_score},
+        {"name": "Cloud Migration", "score": round(float(migration_report.get("trust_after", executive_score)), 1) if migration_report.get("ready") else executive_score},
+    ]
+
     return {
         "ready": True,
         "last_modified": TRUST_MONTH_PATH.stat().st_mtime,
@@ -513,7 +525,7 @@ def load_home_report() -> dict:
             "labels": monthly["data_month"].astype(str).tolist(),
             "actual": (monthly["overall_trust_score"] * 100).round(2).tolist(),
         },
-        "use_cases": [{"name": "Retail Trust Engine", "score": round(float(current["overall_trust_score"]) * 100, 2)}],
+        "use_cases": use_cases,
         "recent_alerts": recent_alerts,
         "arima_run_available": False,
     }
