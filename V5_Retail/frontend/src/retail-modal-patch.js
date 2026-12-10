@@ -242,8 +242,11 @@ function applyMetric(card, metric) {
 }
 
 let retailArimaForecastPromise;
+let retailForecastSeriesPromise;
 let retailArimaRetryTimer = null;
 let retailArimaRetryCount = 0;
+let retailForecastChartsRetryTimer = null;
+let retailForecastChartsRetryCount = 0;
 
 function retryRetailArimaChart() {
   if (retailArimaRetryTimer || retailArimaRetryCount >= 40) return;
@@ -346,6 +349,96 @@ function patchRetailArimaChart() {
       },
     });
     chart.$retailArimaChart = true;
+  });
+}
+
+function forecastDisplayLabel(value, index, actualLength) {
+  const [year, month] = String(value).split("-");
+  const names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const name = names[Number(month) - 1] || String(value);
+  return index >= actualLength ? `${name} '${String(year).slice(-2)}` : name;
+}
+
+function normaliseForecastLabel(value) {
+  return String(value || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/\bforecast\b|\bnext\b|\bmonths?\b|\bmonthly\b|\bactual\b|\barima\b/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function patchForecastChart(canvas, series, isOverall = false) {
+  const chart = getChartForCanvas(canvas);
+  if (!chart || !series) return false;
+  const actual = (series.hist_values || []).map(Number).filter(Number.isFinite);
+  const forecast = (series.forecast_values || []).map(Number).filter(Number.isFinite);
+  const actualLabels = series.hist_labels || [];
+  const forecastLabels = series.forecast_labels || [];
+  if (!actual.length || !forecast.length || actualLabels.length !== actual.length || forecastLabels.length !== forecast.length) return false;
+
+  const labels = [...actualLabels, ...forecastLabels];
+  const lastActualIndex = actual.length - 1;
+  const actualData = [...actual, ...forecast.map(() => null)];
+  const forecastData = Array(labels.length).fill(null);
+  forecastData[lastActualIndex] = actual.at(-1);
+  forecast.forEach((value, index) => { forecastData[actual.length + index] = value; });
+  const lower = Array(labels.length).fill(null);
+  const upper = Array(labels.length).fill(null);
+  const hasBounds = forecast.every((_, index) => Number.isFinite(Number(series.lower_95?.[index])) && Number.isFinite(Number(series.upper_95?.[index])));
+  lower[lastActualIndex] = actual.at(-1);
+  upper[lastActualIndex] = actual.at(-1);
+  forecast.forEach((value, index) => {
+    const low = Number(series.lower_95?.[index]);
+    const high = Number(series.upper_95?.[index]);
+    const margin = Math.max(0.7, Math.abs(value) * 0.025 * Math.sqrt(index + 1));
+    lower[actual.length + index] = hasBounds ? low : value - margin;
+    upper[actual.length + index] = hasBounds ? high : value + margin;
+  });
+
+  chart.data.labels = labels.map((label, index) => forecastDisplayLabel(label, index, actual.length));
+  chart.data.datasets = [
+    { label: "95% lower bound", data: lower, borderColor: "transparent", pointRadius: 0, borderWidth: 0, fill: false, order: 4 },
+    { label: "95% confidence interval", data: upper, borderColor: "transparent", backgroundColor: "rgba(255,152,0,0.11)", pointRadius: 0, borderWidth: 0, fill: { target: 0, above: "rgba(255,152,0,0.11)" }, order: 3 },
+    { label: "Actual", data: actualData, borderColor: "#159b62", backgroundColor: "#159b62", borderWidth: 2.5, tension: 0.28, pointRadius: context => isOverall && context.dataIndex === lastActualIndex ? 5 : 2.5, pointBackgroundColor: context => isOverall && context.dataIndex === lastActualIndex ? "#2563eb" : "#159b62", pointBorderColor: context => isOverall && context.dataIndex === lastActualIndex ? "#2563eb" : "#159b62", spanGaps: false, order: 1 },
+    { label: "Forecast", data: forecastData, borderColor: "#ff9800", backgroundColor: "#fff", borderWidth: 2, borderDash: [6, 5], tension: 0.18, pointRadius: context => context.dataIndex === lastActualIndex ? 0 : 3.5, pointStyle: "circle", pointBackgroundColor: "#fff", pointBorderColor: "#ff9800", pointBorderWidth: 2, spanGaps: false, order: 2 },
+  ];
+  chart.options.interaction = { mode: "nearest", intersect: false };
+  chart.options.plugins = chart.options.plugins || {};
+  chart.options.plugins.legend = { display: isOverall, position: "bottom", labels: { filter: item => item.text === "Actual" || item.text === "Forecast" } };
+  chart.options.plugins.tooltip = { enabled: true, callbacks: { label: context => `${context.dataset.label}: ${Number(context.parsed.y).toFixed(1)}` } };
+  chart.$retailForecastPatched = true;
+  chart.update("none");
+  return true;
+}
+
+function patchRetailForecastCharts() {
+  if (!/\/exec\/forecast/.test(window.location.hash)) return;
+  if (!retailForecastSeriesPromise) {
+    retailForecastSeriesPromise = fetch("/api/forecast")
+      .then(response => { if (!response.ok) throw new Error("Could not load retail ARIMA data"); return response.json(); })
+      .then(report => report.series || [])
+      .catch(() => null);
+  }
+  retailForecastSeriesPromise.then(seriesList => {
+    if (!seriesList) return;
+    const byLabel = new Map(seriesList.map(series => [normaliseForecastLabel(series.label), series]));
+    let chartCount = 0;
+    for (const head of document.querySelectorAll(".fc-head")) {
+      const title = head.dataset.retailMetric || head.firstElementChild?.textContent?.trim() || "";
+      const series = byLabel.get(normaliseForecastLabel(title));
+      const canvas = head.closest(".card")?.querySelector("canvas");
+      if (!series || !canvas) continue;
+      if (patchForecastChart(canvas, series, Boolean(series.is_overall))) chartCount += 1;
+    }
+    if (!chartCount && ++retailForecastChartsRetryCount < 40) {
+      if (!retailForecastChartsRetryTimer) retailForecastChartsRetryTimer = window.setTimeout(() => {
+        retailForecastChartsRetryTimer = null;
+        patchRetailForecastCharts();
+      }, 250);
+    } else if (chartCount) {
+      retailForecastChartsRetryCount = 0;
+    }
   });
 }
 
@@ -2531,6 +2624,7 @@ function patchRetailModal() {
     document.head.appendChild(style);
   }
   patchRetailArimaChart();
+  patchRetailForecastCharts();
   patchRetailAlertsPage();
   patchRetailChurnPage();
   patchMetricDropdowns();
