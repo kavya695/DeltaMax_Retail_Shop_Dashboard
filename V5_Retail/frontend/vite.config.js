@@ -8,8 +8,8 @@ import os from 'os'
 //   - Locally: bind to localhost only, proxy to local backend.
 // BACKEND_URL env var overrides the proxy target if needed.
 const isVM = os.hostname().includes('deltamax-instance')
-const BACKEND = process.env.BACKEND_URL || 'http://localhost:8000'
-const MDM_BACKEND = process.env.MDM_BACKEND_URL || 'http://localhost:8000'
+const BACKEND = process.env.BACKEND_URL || 'http://127.0.0.1:8000'
+const MDM_BACKEND = process.env.MDM_BACKEND_URL || 'http://127.0.0.1:8000'
 
 export default defineConfig({
   plugins: [react()],

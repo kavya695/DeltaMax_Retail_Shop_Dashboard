@@ -49,7 +49,16 @@ import Chart from "chart.js/auto";
 
 // Remove the retired Security Posture area from the UI and redirect stale links.
 (function removeSecurityPostureUI() {
+  function injectSecurityRemovalStyle() {
+    if (document.getElementById("dm-remove-security-posture-style")) return;
+    const style = document.createElement("style");
+    style.id = "dm-remove-security-posture-style";
+    style.textContent = ".card[data-retired-security-posture] { display: none !important; }";
+    (document.head || document.documentElement).appendChild(style);
+  }
+
   function hideSecurityControls() {
+    injectSecurityRemovalStyle();
     if (/^#\/security(?:\/|$)/i.test(window.location.hash)) {
       window.location.hash = "#/exec/overview";
       return;
@@ -67,7 +76,10 @@ import Chart from "chart.js/auto";
     });
     document.querySelectorAll(".card").forEach(card => {
       const title = card.querySelector(".section-title")?.textContent.replace(/\s+/g, " ").trim() || "";
-      if (/^security posture$/i.test(title)) card.style.display = "none";
+      if (/^security posture$/i.test(title)) {
+        card.dataset.retiredSecurityPosture = "true";
+        card.style.display = "none";
+      }
     });
     document.querySelectorAll(".ap-card").forEach(card => {
       if (/^security agent\b/i.test(card.querySelector("b")?.textContent.trim() || "")) {
@@ -129,6 +141,7 @@ const chartOverlays = new Map();
 let extraMetricsLoaded = false;
 let extraMetricRetryCount = 0;
 let metricDataReady = false;
+let extraMetricRetryTimer = null;
 const retailChurnCacheKey = "deltamax.retail.churn.dashboard.v1";
 function readRetailChurnCache() {
   try {
@@ -226,7 +239,7 @@ function getChartForCanvas(canvas) {
 
 function readChart(card) {
   const canvas = card?.querySelector("canvas");
-  const chart = canvas && getChartForCanvas(canvas);
+  const chart = canvas && (Chart.getChart(canvas) || getChartForCanvas(canvas));
   if (!chart) return null;
   if (!chartSeries.has(chart)) chartSeries.set(chart, {
       labels: [...chart.data.labels],
@@ -257,17 +270,25 @@ function retryRetailArimaChart() {
   }, 250);
 }
 
+function setRetailArimaChartVisibility(card, visible) {
+  if (!card) return;
+  card.style.visibility = visible ? "" : "hidden";
+  card.dataset.retailArimaReady = visible ? "true" : "false";
+}
+
 function patchRetailArimaChart() {
   const isExecutiveTrustView = /\/exec\/(?:overview|forecast)/.test(window.location.hash);
   if (!isExecutiveTrustView) return;
   const heading = [...document.querySelectorAll(".section-title")].find(node =>
     /overall trust.*(?:monthly actual|forecast)/i.test(node.textContent)
   );
-  const canvas = heading?.closest(".card")?.querySelector("canvas");
+  const card = heading?.closest(".card");
+  const canvas = card?.querySelector("canvas");
   if (!canvas) {
     retryRetailArimaChart();
     return;
   }
+  setRetailArimaChartVisibility(card, false);
   retailArimaRetryCount = 0;
 
   if (!retailArimaForecastPromise) {
@@ -279,6 +300,7 @@ function patchRetailArimaChart() {
   retailArimaForecastPromise.then(series => {
     if (!series || !canvas.isConnected || !/\/exec\/(?:overview|forecast)/.test(window.location.hash)) {
       if (!series) {
+        setRetailArimaChartVisibility(card, true);
         retailArimaForecastPromise = null;
         retryRetailArimaChart();
       }
@@ -289,6 +311,7 @@ function patchRetailArimaChart() {
     const actualLabels = series.hist_labels || [];
     const forecastLabels = series.forecast_labels || [];
     if (!actual.length || !forecast.length) {
+      setRetailArimaChartVisibility(card, true);
       retailArimaForecastPromise = null;
       retryRetailArimaChart();
       return;
@@ -326,7 +349,10 @@ function patchRetailArimaChart() {
     if (titleText) titleText.textContent = "Overall trust — monthly actual & ARIMA forecast";
 
     const previous = Chart.getChart(canvas);
-    if (previous?.$retailArimaChart) return;
+    if (previous?.$retailArimaChart) {
+      setRetailArimaChartVisibility(card, true);
+      return;
+    }
     previous?.destroy();
     const chart = new Chart(canvas, {
       type: "line",
@@ -349,6 +375,7 @@ function patchRetailArimaChart() {
       },
     });
     chart.$retailArimaChart = true;
+    setRetailArimaChartVisibility(card, true);
   });
 }
 
@@ -369,7 +396,7 @@ function normaliseForecastLabel(value) {
 }
 
 function patchForecastChart(canvas, series, isOverall = false) {
-  const chart = getChartForCanvas(canvas);
+  const chart = Chart.getChart(canvas) || getChartForCanvas(canvas);
   if (!chart || !series) return false;
   const actual = (series.hist_values || []).map(Number).filter(Number.isFinite);
   const forecast = (series.forecast_values || []).map(Number).filter(Number.isFinite);
@@ -399,9 +426,9 @@ function patchForecastChart(canvas, series, isOverall = false) {
   chart.data.labels = labels.map((label, index) => forecastDisplayLabel(label, index, actual.length));
   chart.data.datasets = [
     { label: "95% lower bound", data: lower, borderColor: "transparent", pointRadius: 0, borderWidth: 0, fill: false, order: 4 },
-    { label: "95% confidence interval", data: upper, borderColor: "transparent", backgroundColor: "rgba(255,152,0,0.11)", pointRadius: 0, borderWidth: 0, fill: { target: 0, above: "rgba(255,152,0,0.11)" }, order: 3 },
-    { label: "Actual", data: actualData, borderColor: "#159b62", backgroundColor: "#159b62", borderWidth: 2.5, tension: 0.28, pointRadius: context => isOverall && context.dataIndex === lastActualIndex ? 5 : 2.5, pointBackgroundColor: context => isOverall && context.dataIndex === lastActualIndex ? "#2563eb" : "#159b62", pointBorderColor: context => isOverall && context.dataIndex === lastActualIndex ? "#2563eb" : "#159b62", spanGaps: false, order: 1 },
-    { label: "Forecast", data: forecastData, borderColor: "#ff9800", backgroundColor: "#fff", borderWidth: 2, borderDash: [6, 5], tension: 0.18, pointRadius: context => context.dataIndex === lastActualIndex ? 0 : 3.5, pointStyle: "circle", pointBackgroundColor: "#fff", pointBorderColor: "#ff9800", pointBorderWidth: 2, spanGaps: false, order: 2 },
+    { label: "95% confidence interval", data: upper, borderColor: "transparent", backgroundColor: "rgba(239,68,68,0.10)", pointRadius: 0, borderWidth: 0, fill: { target: 0, above: "rgba(239,68,68,0.10)" }, order: 3 },
+    { label: "Actual", data: actualData, borderColor: "#009d91", backgroundColor: "#009d91", borderWidth: 2.5, tension: 0.28, pointRadius: context => isOverall && context.dataIndex === lastActualIndex ? 5 : 2.5, pointBackgroundColor: context => isOverall && context.dataIndex === lastActualIndex ? "#2563eb" : "#009d91", pointBorderColor: context => isOverall && context.dataIndex === lastActualIndex ? "#2563eb" : "#009d91", spanGaps: false, order: 1 },
+    { label: "Forecast", data: forecastData, borderColor: "#ef4444", backgroundColor: "#fff", borderWidth: 2, borderDash: [6, 5], tension: 0.18, pointRadius: context => context.dataIndex === lastActualIndex ? 0 : 3.5, pointStyle: "circle", pointBackgroundColor: "#fff", pointBorderColor: "#ef4444", pointBorderWidth: 2, spanGaps: false, order: 2 },
   ];
   chart.options.interaction = { mode: "nearest", intersect: false };
   chart.options.plugins = chart.options.plugins || {};
@@ -421,15 +448,42 @@ function patchRetailForecastCharts() {
       .catch(() => null);
   }
   retailForecastSeriesPromise.then(seriesList => {
-    if (!seriesList) return;
+    if (!seriesList) {
+      retailForecastSeriesPromise = null;
+      if (++retailForecastChartsRetryCount < 40) {
+        if (!retailForecastChartsRetryTimer) retailForecastChartsRetryTimer = window.setTimeout(() => {
+          retailForecastChartsRetryTimer = null;
+          patchRetailForecastCharts();
+        }, 500);
+      } else {
+        document.querySelectorAll(".fc-head").forEach(head => {
+          const card = head.closest(".card");
+          if (card) card.style.visibility = "";
+        });
+      }
+      return;
+    }
     const byLabel = new Map(seriesList.map(series => [normaliseForecastLabel(series.label), series]));
     let chartCount = 0;
     for (const head of document.querySelectorAll(".fc-head")) {
       const title = head.dataset.retailMetric || head.firstElementChild?.textContent?.trim() || "";
       const series = byLabel.get(normaliseForecastLabel(title));
-      const canvas = head.closest(".card")?.querySelector("canvas");
+       const canvas = head.closest(".card")?.querySelector("canvas");
       if (!series || !canvas) continue;
-      if (patchForecastChart(canvas, series, Boolean(series.is_overall))) chartCount += 1;
+      const card = head.closest(".card");
+      if (card) card.style.visibility = "hidden";
+       const source = {
+         labels: series.hist_labels,
+         values: series.hist_values,
+         forecastLabels: series.forecast_labels,
+         forecastValues: series.forecast_values,
+         lower: series.lower_95,
+         upper: series.upper_95,
+         threshold: series.threshold,
+       };
+       const patched = !series.is_overall && drawMetricChart(card, title, source);
+      if (patched) chartCount += 1;
+      if (card && patched) card.style.visibility = "";
     }
     if (!chartCount && ++retailForecastChartsRetryCount < 40) {
       if (!retailForecastChartsRetryTimer) retailForecastChartsRetryTimer = window.setTimeout(() => {
@@ -606,9 +660,13 @@ function drawMetricChart(card, metric, source) {
   const low = (source.lower || []).map(value => Number(value) || 0);
   const high = (source.upper || []).map(value => Number(value) || 0);
   const threshold = source.threshold !== null && source.threshold !== undefined && Number.isFinite(Number(source.threshold)) ? Number(source.threshold) : null;
-  const allValues = [...values, ...forecast, ...low, ...high];
-  if (threshold !== null) allValues.push(threshold);
-  const min = Math.min(0, ...allValues), max = Math.max(...allValues);
+   const allValues = [...values, ...forecast, ...low, ...high];
+   if (threshold !== null) allValues.push(threshold);
+   const fractionalScale = allValues.length > 0 && allValues.every(value => Math.abs(value) <= 1.5);
+   const rawMin = Math.min(...allValues), rawMax = Math.max(...allValues);
+   const rawSpan = rawMax - rawMin || Math.max(Math.abs(rawMax) * 0.05, 0.05);
+   const min = fractionalScale ? Math.min(threshold ?? rawMin, rawMin - rawSpan * 0.25) : Math.min(0, rawMin);
+   const max = fractionalScale ? Math.max(threshold ?? rawMax, rawMax + rawSpan * 0.25) : rawMax;
   const step = (max - min || 1) / 4;
   const y = value => top + plotHeight - ((value - min) / (max - min || 1)) * plotHeight;
   const totalCount = values.length + forecast.length;
@@ -732,13 +790,26 @@ async function loadAdditionalMetrics() {
       select.disabled = false;
     }
     metricDataReady = true;
+    extraMetricRetryCount = 0;
     for (const head of document.querySelectorAll(".fc-head[data-retail-metric]")) {
       const select = head.querySelector(".retail-metric-select");
-      if (select) applyMetric(head.closest(".card"), select.value);
+      const card = head.closest(".card");
+      if (select && applyMetric(card, select.value) && card) card.style.visibility = "";
     }
   } catch (error) {
     extraMetricsLoaded = false;
     console.warn("Could not load additional retail chart metrics", error);
+    document.querySelectorAll(".fc-head[data-retail-metric]").forEach(head => {
+      const card = head.closest(".card");
+      if (card) card.style.visibility = "";
+    });
+    if (!extraMetricRetryTimer && extraMetricRetryCount < 40) {
+      extraMetricRetryCount += 1;
+      extraMetricRetryTimer = window.setTimeout(() => {
+        extraMetricRetryTimer = null;
+        loadAdditionalMetrics();
+      }, 500);
+    }
   }
 }
 
@@ -759,6 +830,8 @@ function removeMetricForecastBadges() {
 
 function openPredictiveAlert(row, table) {
   document.querySelectorAll(".retail-alert-modal-backdrop").forEach(existing => existing.remove());
+  const returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const returnScrollY = window.scrollY;
   const headers = [...table.querySelectorAll("thead th")].map(cell => cell.textContent.trim());
   const values = [...row.querySelectorAll("td")].map(cell => cell.textContent.trim());
   const details = Object.fromEntries(headers.map((header, index) => [header.toLowerCase(), values[index] || ""]));
@@ -870,9 +943,10 @@ function openPredictiveAlert(row, table) {
     if (event.key === "Escape") dismiss();
   };
   const dismiss = () => {
-    backdrop.style.display = "none";
-    backdrop.setAttribute("aria-hidden", "true");
+    backdrop.remove();
     document.removeEventListener("keydown", onKeyDown);
+    if (returnFocus?.isConnected) returnFocus.focus({ preventScroll: true });
+    window.scrollTo({ top: returnScrollY, behavior: "auto" });
   };
   close.addEventListener("click", event => {
     // This is an in-page modal. Closing it must not reload the SPA, because a
@@ -1327,41 +1401,123 @@ async function resolveAffectedRecord(row, table) {
 
 function patchAffectedRecordRows() {
   if (!window.location.hash.includes("/exec/affected")) return;
-  for (const card of document.querySelectorAll(".card")) {
-    const heading = card.querySelector(".section-title");
-    if (!heading?.textContent.toLowerCase().includes("most anomalous records")) continue;
-    const table = card.querySelector("table");
-    if (!table || table.dataset.retailRecordPopupBound) continue;
-    table.dataset.retailRecordPopupBound = "true";
-    table.style.cursor = "pointer";
-    table.addEventListener("click", event => {
+  const selectedBusiness = document.querySelector(".rec-filter-bar b")?.textContent.trim() || "";
+  const card = [...document.querySelectorAll(".card")]
+    .find(node => node.querySelector(".section-title")?.textContent.toLowerCase().includes("most anomalous records"));
+  if (!card) return;
+  const nativeTable = card.querySelector("table");
+  if (!nativeTable) return;
+
+  // Keep React's table untouched. Mutating its tbody causes React to attempt to
+  // remove nodes that no longer exist, leaving the whole affected-records page blank.
+  if (!nativeTable.dataset.retailRecordPopupBound) {
+    nativeTable.dataset.retailRecordPopupBound = "true";
+    nativeTable.style.cursor = "pointer";
+    nativeTable.addEventListener("click", event => {
       const row = event.target.closest("tbody tr");
-      if (!row || !table.contains(row)) return;
-      const summary = affectedRowSummary(row, table);
+      if (!row || !nativeTable.contains(row)) return;
+      const summary = affectedRowSummary(row, nativeTable);
       if (!summary.recordId) return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      resolveAffectedRecord(row, table)
+      resolveAffectedRecord(row, nativeTable)
         .then(record => openRetailRecordDetails(record.record_id, record.row_id))
-        .catch(error => openRetailRecordDetails(summary.recordId, "__unresolved__"));
+        .catch(() => openRetailRecordDetails(summary.recordId, "__unresolved__"));
     }, true);
-    table.addEventListener("keydown", event => {
+    nativeTable.addEventListener("keydown", event => {
       if (event.key !== "Enter" && event.key !== " ") return;
       const row = event.target.closest("tbody tr");
-      if (!row || !table.contains(row)) return;
-      const summary = affectedRowSummary(row, table);
+      if (!row || !nativeTable.contains(row)) return;
+      const summary = affectedRowSummary(row, nativeTable);
       if (!summary.recordId) return;
       event.preventDefault();
-      resolveAffectedRecord(row, table)
+      resolveAffectedRecord(row, nativeTable)
         .then(record => openRetailRecordDetails(record.record_id, record.row_id))
-        .catch(error => openRetailRecordDetails(summary.recordId, "__unresolved__"));
+        .catch(() => openRetailRecordDetails(summary.recordId, "__unresolved__"));
     }, true);
-    for (const row of table.querySelectorAll("tbody tr")) {
-      row.tabIndex = 0;
-      row.setAttribute("role", "button");
-      row.style.cursor = "pointer";
-    }
   }
+
+  let filteredCard = document.querySelector("[data-retail-filtered-anomaly-card]");
+  if (!selectedBusiness) {
+    card.style.display = "";
+    filteredCard?.remove();
+    return;
+  }
+  card.style.display = "none";
+  if (!filteredCard) {
+    filteredCard = document.createElement("div");
+    filteredCard.className = "card";
+    filteredCard.dataset.retailFilteredAnomalyCard = "true";
+    filteredCard.style.cssText = "background:#fff;border-radius:14px;padding:18px 20px;box-sizing:border-box;width:100%;overflow:hidden;";
+    card.parentElement?.insertBefore(filteredCard, card.nextSibling);
+  }
+  if (filteredCard.dataset.retailBusiness === selectedBusiness && filteredCard.dataset.retailRequestStarted === "true") return;
+  filteredCard.innerHTML = '<div class="section-title" style="margin-bottom:12px">Most anomalous records</div><div data-retail-filtered-anomaly-body>Loading records…</div>';
+  const requestId = String(Number(filteredCard.dataset.retailBusinessRequest || 0) + 1);
+  filteredCard.dataset.retailBusinessRequest = requestId;
+  filteredCard.dataset.retailBusiness = selectedBusiness;
+  filteredCard.dataset.retailRequestStarted = "true";
+  fetch(`/api/anomaly-records?limit=500&business=${encodeURIComponent(selectedBusiness)}`, { cache: "no-store" })
+    .then(response => { if (!response.ok) throw new Error("Could not load records for the selected business."); return response.json(); })
+    .then(report => {
+      if (filteredCard.dataset.retailBusinessRequest !== requestId || !report.ready) return;
+      const lineageOrder = { HISTORICAL: 0, PREVIOUS_MONTH: 1, CURRENT_MONTH: 2 };
+      const records = [...(report.records || [])].sort((left, right) =>
+        (lineageOrder[String(left.lineage).toUpperCase()] ?? 9) - (lineageOrder[String(right.lineage).toUpperCase()] ?? 9));
+      const body = filteredCard.querySelector("[data-retail-filtered-anomaly-body]");
+      if (!body) return;
+      const table = document.createElement("table");
+      table.className = "data-table";
+      table.style.cssText = "width:100%;table-layout:fixed;border-collapse:collapse;font-size:13px;";
+      table.querySelectorAll("th,td").forEach(cell => {
+        cell.style.cssText = "padding:10px 8px;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border-bottom:1px solid #eef2f7;vertical-align:middle;";
+      });
+      table.innerHTML = '<thead><tr><th>#</th><th>Record</th><th>Business</th><th>Lineage</th><th>Trust</th><th>Risk</th><th>Fired</th></tr></thead>';
+      [...table.querySelectorAll("th")].forEach((cell, index) => {
+        cell.style.cssText = "padding:10px 8px;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border-bottom:1px solid #dbe3ec;color:#64748b;font-size:12px;font-weight:600;";
+        cell.style.width = ["6%", "12%", "19%", "18%", "11%", "11%", "23%"][index];
+      });
+      const tableBody = table.createTBody();
+      records.forEach((record, index) => {
+        const row = document.createElement("tr");
+        row.tabIndex = 0;
+        row.setAttribute("role", "button");
+        row.style.cursor = "pointer";
+        const open = () => openRetailRecordDetails(record.record_id, record.row_id);
+        row.addEventListener("click", event => { event.preventDefault(); event.stopPropagation(); open(); });
+        row.addEventListener("keydown", event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); open(); } });
+        const lineage = String(record.lineage || "").toUpperCase();
+        const lineageLabel = lineage === "PREVIOUS_MONTH" ? "Previous month" : lineage === "CURRENT_MONTH" ? "Current month" : "Historical";
+        const severity = String(record.severity || "").toUpperCase();
+        const fired = `${Number(record.fired_count) || 0} flags`;
+        const cells = [
+          String(index + 1),
+          `#${record.record_id || "—"}`,
+          record.businessID || selectedBusiness,
+          lineageLabel,
+          Number(record.trust).toFixed(1),
+          Number(record.anomaly_risk).toFixed(1),
+          `${severity} ${fired}`,
+        ];
+        cells.forEach((value, cellIndex) => {
+          const cell = document.createElement("td");
+          cell.textContent = value;
+          cell.style.cssText = "padding:10px 8px;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border-bottom:1px solid #eef2f7;vertical-align:middle;";
+          if (cellIndex === 4 && Number.isFinite(Number(record.trust))) cell.style.color = Number(record.trust) < 75 ? "#dc2626" : "#00875a";
+          if (cellIndex === 5) cell.style.color = "#dc2626";
+          row.appendChild(cell);
+        });
+        tableBody.appendChild(row);
+      });
+      body.replaceChildren(table);
+    })
+    .catch(error => {
+      if (filteredCard.dataset.retailBusinessRequest === requestId) {
+        const body = filteredCard.querySelector("[data-retail-filtered-anomaly-body]");
+        if (body) body.textContent = "Could not load records for this business.";
+      }
+      console.warn("Could not filter anomalous records by business", error);
+    });
 }
 
 function patchPredictiveAlertRows() {
@@ -1375,15 +1531,19 @@ function patchPredictiveAlertRows() {
       table.style.cursor = "pointer";
       table.addEventListener("click", event => {
         const row = event.target.closest("tbody tr");
-        if (row && table.contains(row)) openPredictiveAlert(row, table);
-      });
+        if (!row || !table.contains(row)) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        openPredictiveAlert(row, table);
+      }, true);
       table.addEventListener("keydown", event => {
         if (event.key !== "Enter" && event.key !== " ") return;
         const row = event.target.closest("tbody tr");
         if (!row || !table.contains(row)) return;
         event.preventDefault();
+        event.stopImmediatePropagation();
         openPredictiveAlert(row, table);
-      });
+      }, true);
     }
     for (const row of table.querySelectorAll("tbody tr")) {
       row.tabIndex = 0;
@@ -2355,6 +2515,10 @@ function patchMetricDropdowns() {
       }
     });
     head.dataset.retailMetric = title;
+    if (!metricDataReady) {
+      const card = head.closest(".card");
+      if (card) card.style.visibility = "hidden";
+    }
   }
   registerMetricCharts();
   refreshMetricChoices();

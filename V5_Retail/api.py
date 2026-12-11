@@ -1295,7 +1295,7 @@ def load_retail_metric_options() -> dict:
 
 
 def load_anomaly_records(lineage_key: str = "all", business: str = "", limit: int = 100) -> dict:
-    """Return flagged retail records for the Affected Records screen."""
+    """Return affected records, or all scored records for a selected business."""
     scores = _score_frame()
     if scores.empty:
         return {"ready": False, "hint": "Run 03_Trust_Score.py before opening affected records."}
@@ -1323,9 +1323,15 @@ def load_anomaly_records(lineage_key: str = "all", business: str = "", limit: in
     frame["fired_count"] = frame["fired_detector_count"]
     flagged = frame[(frame["overall_anomaly_risk"] > 0) | (frame["fired_detector_count"] > 0) | (frame["rule_violations"] > 0)]
     flagged = flagged.sort_values(["overall_anomaly_risk", "overall_trust_score"], ascending=[False, True])
+    if business:
+        lineage_order = {"HISTORICAL": 0, "PREVIOUS_MONTH": 1, "CURRENT_MONTH": 2}
+        frame["_lineage_order"] = frame["data_lineage"].astype(str).str.upper().map(lineage_order).fillna(9)
+        display_frame = frame.sort_values(["_lineage_order", "row_id"], ascending=[True, True])
+    else:
+        display_frame = flagged
 
     records = []
-    for _, row in flagged.head(max(1, min(int(limit), 500))).iterrows():
+    for _, row in display_frame.head(max(1, min(int(limit), 500))).iterrows():
         risk = float(row["overall_anomaly_risk"])
         records.append({
             # The UI displays the dataset's record_id; the row_id stays available
